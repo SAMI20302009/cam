@@ -3,27 +3,20 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Smart AI Camera</title>
-    <script src="https://unpkg.com"></script>
-    <script src="https://unpkg.com"></script>
+    <title>Smart AI Camera - Fast</title>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body {
-            background-color: #000;
-            color: #fff;
+            background-color: #000; color: #fff;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-            overflow: hidden;
-            height: 100vh;
-            width: 100vw;
-            display: flex;
-            flex-direction: column;
-            justify-content: space-between;
+            overflow: hidden; height: 100vh; width: 100vw;
+            display: flex; flex-direction: column; justify-content: space-between;
         }
         #camera-container { position: relative; width: 100%; height: 100%; }
         video, canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; }
         #status-bar {
             position: absolute; top: 20px; left: 50%; transform: translateX(-50%);
-            background: rgba(0, 0, 0, 0.6); padding: 8px 16px; border-radius: 20px;
+            background: rgba(0, 0, 0, 0.65); padding: 8px 16px; border-radius: 20px;
             font-size: 14px; z-index: 10; backdrop-filter: blur(5px); white-space: nowrap;
         }
         #controls {
@@ -54,12 +47,12 @@
         <canvas id="overlay"></canvas>
         <div id="flash"></div>
     </div>
-
     <div id="controls">
         <button id="capture-btn" aria-label="التقاط صورة"></button>
     </div>
+    <script type="module">
+        import { ObjectDetector, FilesetResolver } from "https://jsdelivr.net";
 
-    <script>
         const video = document.getElementById('video');
         const canvas = document.getElementById('overlay');
         const ctx = canvas.getContext('2d');
@@ -67,8 +60,9 @@
         const captureBtn = document.getElementById('capture-btn');
         const flash = document.getElementById('flash');
 
-        let model = null;
+        let objectDetector = null;
         let isAligned = false;
+        let lastVideoTime = -1;
 
         async function setupCamera() {
             try {
@@ -86,9 +80,24 @@
                     };
                 });
             } catch (err) {
-                statusBar.innerText = "خطأ: " + err.name;
-                alert("سبب المشكلة: " + err.message);
+                statusBar.innerText = "خطأ في الكاميرا: " + err.name;
             }
+        }
+
+        async function setupAI() {
+            statusBar.innerText = "جاري تحميل المحرك السريع...";
+            const vision = await FilesetResolver.forVisionTasks(
+                "https://jsdelivr.net"
+            );
+            objectDetector = await ObjectDetector.createFromOptions(vision, {
+                baseOptions: {
+                    modelAssetPath: "https://googleapis.com",
+                    delegate: "GPU"
+                },
+                scoreThreshold: 0.45,
+                runningMode: "VIDEO"
+            });
+            statusBar.innerText = "جاهز للتصوير";
         }
 
         function drawGrid(w, h) {
@@ -101,93 +110,89 @@
             ctx.moveTo(0, (h / 3) * 2); ctx.lineTo(w, (h / 3) * 2);
             ctx.stroke();
         }
-        async function detectFrame() {
-            if (!model) return;
-            const predictions = await model.detect(video);
+
+        function detectFrame() {
             const w = canvas.width;
             const h = canvas.height;
 
-            ctx.clearRect(0, 0, w, h);
-            drawGrid(w, h);
+            if (objectDetector && video.currentTime !== lastVideoTime) {
+                lastVideoTime = video.currentTime;
+                const detections = objectDetector.detectForVideo(video, performance.now()).detections;
 
-            let target = predictions.find(p => p.class === 'person' && p.score > 0.6);
-            if (!target && predictions.length > 0) {
-                target = predictions.filter(p => p.score > 0.55)[0];
-            }
+                ctx.clearRect(0, 0, w, h);
+                drawGrid(w, h);
 
-            if (target) {
-                const [x, y, width, height] = target.bbox;
-                const objCenterX = x + width / 2;
-                const objCenterY = y + height / 2;
+                let target = detections.find(d => d.categories[0].categoryName === 'person') || detections[0];
 
-                const goldenPoints = [
-                    { x: w / 3, y: h / 3 },
-                    { x: (w / 3) * 2, y: h / 3 },
-                    { x: w / 3, y: (h / 3) * 2 },
-                    { x: (w / 3) * 2, y: (h / 3) * 2 },
-                    { x: w / 2, y: h / 2 }
-                ];
+                if (target) {
+                    const { originX, originY, width, height } = target.boundingBox;
+                    const objCenterX = originX + width / 2;
+                    const objCenterY = originY + height / 2;
 
-                let bestPoint = goldenPoints[0];
-                let minDistance = Infinity;
+                    const goldenPoints = [
+                        { x: w / 3, y: h / 3 },
+                        { x: (w / 3) * 2, y: h / 3 },
+                        { x: w / 3, y: (h / 3) * 2 },
+                        { x: (w / 3) * 2, y: (h / 3) * 2 },
+                        { x: w / 2, y: h / 2 }
+                    ];
 
-                goldenPoints.forEach(pt => {
-                    const dist = Math.hypot(objCenterX - pt.x, objCenterY - pt.y);
-                    if (dist < minDistance) {
-                        minDistance = dist;
-                        bestPoint = pt;
-                    }
-                });
+                    let bestPoint = goldenPoints[0];
+                    let minDistance = Infinity;
 
-                const threshold = Math.min(w, h) * 0.08;
-                const alignedNow = minDistance < threshold;
+                    goldenPoints.forEach(pt => {
+                        const dist = Math.hypot(objCenterX - pt.x, objCenterY - pt.y);
+                        if (dist < minDistance) {
+                            minDistance = dist;
+                            bestPoint = pt;
+                        }
+                    });
 
-                if (alignedNow && !isAligned && navigator.vibrate) {
-                    navigator.vibrate(40);
-                }
-                isAligned = alignedNow;
+                    const threshold = Math.min(w, h) * 0.08;
+                    const alignedNow = minDistance < threshold;
 
-                const themeColor = isAligned ? '#00ff88' : '#ffcc00';
-                statusBar.innerText = isAligned ? 'لقطة مثالية! التقط الصورة الآن' : 'وجّه علامة + داخل المربع';
-                statusBar.style.color = themeColor;
-                captureBtn.classList.toggle('ready', isAligned);
+                    if (alignedNow && !isAligned && navigator.vibrate) navigator.vibrate(40);
+                    isAligned = alignedNow;
 
-                const frameX = bestPoint.x - width / 2;
-                const frameY = bestPoint.y - height / 2;
+                    const themeColor = isAligned ? '#00ff88' : '#ffcc00';
+                    statusBar.innerText = isAligned ? 'لقطة مثالية! التقط الصورة الآن' : 'وجّه علامة + داخل المربع';
+                    statusBar.style.color = themeColor;
+                    captureBtn.classList.toggle('ready', isAligned);
 
-                ctx.strokeStyle = themeColor;
-                ctx.lineWidth = 4;
-                ctx.strokeRect(frameX, frameY, width, height);
+                    ctx.strokeStyle = themeColor;
+                    ctx.lineWidth = 4;
+                    ctx.strokeRect(bestPoint.x - width / 2, bestPoint.y - height / 2, width, height);
 
-                ctx.fillStyle = themeColor;
-                ctx.beginPath();
-                ctx.arc(bestPoint.x, bestPoint.y, 6, 0, Math.PI * 2);
-                ctx.fill();
-
-                ctx.strokeStyle = '#ffffff';
-                ctx.lineWidth = 3;
-                const crossSize = 20;
-                ctx.beginPath();
-                ctx.moveTo(objCenterX - crossSize, objCenterY);
-                ctx.lineTo(objCenterX + crossSize, objCenterY);
-                ctx.moveTo(objCenterX, objCenterY - crossSize);
-                ctx.lineTo(objCenterX, objCenterY + crossSize);
-                ctx.stroke();
-
-                if (!isAligned) {
-                    ctx.setLineDash([8, 8]);
-                    ctx.strokeStyle = 'rgba(255, 204, 0, 0.7)';
+                    ctx.fillStyle = themeColor;
                     ctx.beginPath();
-                    ctx.moveTo(objCenterX, objCenterY);
-                    ctx.lineTo(bestPoint.x, bestPoint.y);
+                    ctx.arc(bestPoint.x, bestPoint.y, 6, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    ctx.strokeStyle = '#ffffff';
+                    ctx.lineWidth = 3;
+                    const crossSize = 20;
+                    ctx.beginPath();
+                    ctx.moveTo(objCenterX - crossSize, objCenterY);
+                    ctx.lineTo(objCenterX + crossSize, objCenterY);
+                    ctx.moveTo(objCenterX, objCenterY - crossSize);
+                    ctx.lineTo(objCenterX, objCenterY + crossSize);
                     ctx.stroke();
-                    ctx.setLineDash([]);
+
+                    if (!isAligned) {
+                        ctx.setLineDash([8, 8]);
+                        ctx.strokeStyle = 'rgba(255, 204, 0, 0.7)';
+                        ctx.beginPath();
+                        ctx.moveTo(objCenterX, objCenterY);
+                        ctx.lineTo(bestPoint.x, bestPoint.y);
+                        ctx.stroke();
+                        ctx.setLineDash([]);
+                    }
+                } else {
+                    isAligned = false;
+                    captureBtn.classList.remove('ready');
+                    statusBar.innerText = 'وجّه الكاميرا نحو شخص أو عنصر...';
+                    statusBar.style.color = '#ffffff';
                 }
-            } else {
-                isAligned = false;
-                captureBtn.classList.remove('ready');
-                statusBar.innerText = 'وجّه الكاميرا نحو شخص أو عنصر...';
-                statusBar.style.color = '#ffffff';
             }
             requestAnimationFrame(detectFrame);
         }
@@ -199,8 +204,7 @@
             const tempCanvas = document.createElement('canvas');
             tempCanvas.width = video.videoWidth;
             tempCanvas.height = video.videoHeight;
-            const tempCtx = tempCanvas.getContext('2d');
-            tempCtx.drawImage(video, 0, 0, tempCanvas.width, tempCanvas.height);
+            tempCanvas.getContext('2d').drawImage(video, 0, 0, tempCanvas.width, tempCanvas.height);
 
             const link = document.createElement('a');
             link.download = `Framed_AI_${Date.now()}.jpg`;
@@ -210,9 +214,7 @@
 
         async function init() {
             await setupCamera();
-            statusBar.innerText = 'جاري تحميل الذكاء الاصطناعي...';
-            model = await cocoSsd.load({ base: 'lite_mobilenet_v2' });
-            statusBar.innerText = 'جاهز للتصوير';
+            await setupAI();
             detectFrame();
         }
         init();
