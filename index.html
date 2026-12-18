@@ -211,7 +211,7 @@
         async function init() {
             await setupCamera();
             statusBar.innerText = 'جاري تحميل الذكاء الاصطناعي...';
-            model = await cocoSsd.load();
+            model = await cocoSsd.load({ base: 'lite_mobilenet_v2' });
             statusBar.innerText = 'جاهز للتصوير';
             detectFrame();
         }
