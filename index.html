@@ -49,7 +49,7 @@
 </head>
 <body>
     <div id="camera-container">
-        <div id="status-bar">جاري تحميل الذكاء الاصطناعي...</div>
+        <div id="status-bar">جاري تشغيل الكاميرا...</div>
         <video id="video" autoplay playsinline muted></video>
         <canvas id="overlay"></canvas>
         <div id="flash"></div>
@@ -73,20 +73,21 @@
         async function setupCamera() {
             try {
                 const stream = await navigator.mediaDevices.getUserMedia({
-                    video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } },
+                    video: { facingMode: 'environment' },
                     audio: false
                 });
                 video.srcObject = stream;
                 return new Promise((resolve) => {
                     video.onloadedmetadata = () => {
+                        video.play();
                         canvas.width = video.videoWidth;
                         canvas.height = video.videoHeight;
                         resolve(video);
                     };
                 });
             } catch (err) {
-                statusBar.innerText = "خطأ: يرجى السماح بالوصول للكاميرا";
-                alert("تعذر فتح الكاميرا. تأكد من فتح الموقع عبر رابط HTTPS ومنح الصلاحية.");
+                statusBar.innerText = "خطأ: " + err.name;
+                alert("سبب المشكلة: " + err.message);
             }
         }
 
@@ -209,6 +210,7 @@
 
         async function init() {
             await setupCamera();
+            statusBar.innerText = 'جاري تحميل الذكاء الاصطناعي...';
             model = await cocoSsd.load();
             statusBar.innerText = 'جاهز للتصوير';
             detectFrame();
