@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Smart AI Camera</title>
+    <script src="https://jsdelivr.net"></script>
+    <script src="https://jsdelivr.net"></script>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            background-color: #000;
+            color: #fff;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            overflow: hidden;
+            height: 100vh;
+            width: 100vw;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+        }
+        #camera-container { position: relative; width: 100%; height: 100%; }
+        video, canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; }
+        #status-bar {
+            position: absolute; top: 20px; left: 50%; transform: translateX(-50%);
+            background: rgba(0, 0, 0, 0.6); padding: 8px 16px; border-radius: 20px;
+            font-size: 14px; z-index: 10; backdrop-filter: blur(5px); white-space: nowrap;
+        }
+        #controls {
+            position: absolute; bottom: 30px; width: 100%;
+            display: flex; justify-content: center; align-items: center; z-index: 10;
+        }
+        #capture-btn {
+            width: 75px; height: 75px; border-radius: 50%;
+            background-color: rgba(255, 255, 255, 0.3); border: 4px solid #fff;
+            cursor: pointer; display: flex; justify-content: center; align-items: center; transition: all 0.2s;
+        }
+        #capture-btn::after {
+            content: ''; width: 58px; height: 58px; border-radius: 50%;
+            background-color: #fff; transition: all 0.2s;
+        }
+        #capture-btn.ready { border-color: #00ff88; }
+        #capture-btn.ready::after { background-color: #00ff88; transform: scale(0.9); }
+        #flash {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: #fff; opacity: 0; pointer-events: none; z-index: 20; transition: opacity 0.2s;
+        }
+    </style>
+</head>
+<body>
+    <div id="camera-container">
+        <div id="status-bar">جاري تحميل الذكاء الاصطناعي...</div>
+        <video id="video" autoplay playsinline muted></video>
+        <canvas id="overlay"></canvas>
+        <div id="flash"></div>
+    </div>
+
+    <div id="controls">
+        <button id="capture-btn" aria-label="التقاط صورة"></button>
+    </div>
+
+    <script>
+        const video = document.getElementById('video');
+        const canvas = document.getElementById('overlay');
+        const ctx = canvas.getContext('2d');
+        const statusBar = document.getElementById('status-bar');
+        const captureBtn = document.getElementById('capture-btn');
+        const flash = document.getElementById('flash');
+
+        let model = null;
+        let isAligned = false;
+
+        async function setupCamera() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } },
+                    audio: false
+                });
+                video.srcObject = stream;
+                return new Promise((resolve) => {
+                    video.onloadedmetadata = () => {
+                        canvas.width = video.videoWidth;
+                        canvas.height = video.videoHeight;
+                        resolve(video);
+                    };
+                });
+            } catch (err) {
+                statusBar.innerText = "خطأ: يرجى السماح بالوصول للكاميرا";
+                alert("تعذر فتح الكاميرا. تأكد من فتح الموقع عبر رابط HTTPS ومنح الصلاحية.");
+            }
+        }
+
+        function drawGrid(w, h) {
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(w / 3, 0); ctx.lineTo(w / 3, h);
+            ctx.moveTo((w / 3) * 2, 0); ctx.lineTo((w / 3) * 2, h);
+            ctx.moveTo(0, h / 3); ctx.lineTo(w, h / 3);
+            ctx.moveTo(0, (h / 3) * 2); ctx.lineTo(w, (h / 3) * 2);
+            ctx.stroke();
+        }
+        async function detectFrame() {
+            if (!model) return;
+            const predictions = await model.detect(video);
+            const w = canvas.width;
+            const h = canvas.height;
+
+            ctx.clearRect(0, 0, w, h);
+            drawGrid(w, h);
+
+            let target = predictions.find(p => p.class === 'person' && p.score > 0.6);
+            if (!target && predictions.length > 0) {
+                target = predictions.filter(p => p.score > 0.55)[0];
+            }
+
+            if (target) {
+                const [x, y, width, height] = target.bbox;
+                const objCenterX = x + width / 2;
+                const objCenterY = y + height / 2;
+
+                const goldenPoints = [
+                    { x: w / 3, y: h / 3 },
+                    { x: (w / 3) * 2, y: h / 3 },
+                    { x: w / 3, y: (h / 3) * 2 },
+                    { x: (w / 3) * 2, y: (h / 3) * 2 },
+                    { x: w / 2, y: h / 2 }
+                ];
+
+                let bestPoint = goldenPoints[0];
+                let minDistance = Infinity;
+
+                goldenPoints.forEach(pt => {
+                    const dist = Math.hypot(objCenterX - pt.x, objCenterY - pt.y);
+                    if (dist < minDistance) {
+                        minDistance = dist;
+                        bestPoint = pt;
+                    }
+                });
+
+                const threshold = Math.min(w, h) * 0.08;
+                const alignedNow = minDistance < threshold;
+
+                if (alignedNow && !isAligned && navigator.vibrate) {
+                    navigator.vibrate(40);
+                }
+                isAligned = alignedNow;
+
+                const themeColor = isAligned ? '#00ff88' : '#ffcc00';
+                statusBar.innerText = isAligned ? 'لقطة مثالية! التقط الصورة الآن' : 'وجّه علامة + داخل المربع';
+                statusBar.style.color = themeColor;
+                captureBtn.classList.toggle('ready', isAligned);
+
+                const frameX = bestPoint.x - width / 2;
+                const frameY = bestPoint.y - height / 2;
+
+                ctx.strokeStyle = themeColor;
+                ctx.lineWidth = 4;
+                ctx.strokeRect(frameX, frameY, width, height);
+
+                ctx.fillStyle = themeColor;
+                ctx.beginPath();
+                ctx.arc(bestPoint.x, bestPoint.y, 6, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.strokeStyle = '#ffffff';
+                ctx.lineWidth = 3;
+                const crossSize = 20;
+                ctx.beginPath();
+                ctx.moveTo(objCenterX - crossSize, objCenterY);
+                ctx.lineTo(objCenterX + crossSize, objCenterY);
+                ctx.moveTo(objCenterX, objCenterY - crossSize);
+                ctx.lineTo(objCenterX, objCenterY + crossSize);
+                ctx.stroke();
+
+                if (!isAligned) {
+                    ctx.setLineDash([8, 8]);
+                    ctx.strokeStyle = 'rgba(255, 204, 0, 0.7)';
+                    ctx.beginPath();
+                    ctx.moveTo(objCenterX, objCenterY);
+                    ctx.lineTo(bestPoint.x, bestPoint.y);
+                    ctx.stroke();
+                    ctx.setLineDash([]);
+                }
+            } else {
+                isAligned = false;
+                captureBtn.classList.remove('ready');
+                statusBar.innerText = 'وجّه الكاميرا نحو شخص أو عنصر...';
+                statusBar.style.color = '#ffffff';
+            }
+            requestAnimationFrame(detectFrame);
+        }
+
+        captureBtn.addEventListener('click', () => {
+            flash.style.opacity = '0.8';
+            setTimeout(() => { flash.style.opacity = '0'; }, 150);
+
+            const tempCanvas = document.createElement('canvas');
+            tempCanvas.width = video.videoWidth;
+            tempCanvas.height = video.videoHeight;
+            const tempCtx = tempCanvas.getContext('2d');
+            tempCtx.drawImage(video, 0, 0, tempCanvas.width, tempCanvas.height);
+
+            const link = document.createElement('a');
+            link.download = `Framed_AI_${Date.now()}.jpg`;
+            link.href = tempCanvas.toDataURL('image/jpeg', 0.95);
+            link.click();
+        });
+
+        async function init() {
+            await setupCamera();
+            model = await cocoSsd.load();
+            statusBar.innerText = 'جاهز للتصوير';
+            detectFrame();
+        }
+        init();
+    </script>
+</body>
+</html>
